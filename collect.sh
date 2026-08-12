@@ -1,7 +1,13 @@
 #!/bin/bash
+set -euo pipefail
 
-NVME_DRIVES=""
 declare -A NVME_JSON
+declare -A NVME_SERIAL_NUMBERS
+
+LOOP_FOREVER=${LOOP_FOREVER:-}
+DESTINATION=${DESTINATION:-}
+NVME_DRIVES=()
+NVME_SERIAL_NUMBERS=()
 
 function get_metrics() {
     local METRIC_NAME=$1
@@ -10,19 +16,24 @@ function get_metrics() {
     echo "# HELP nvme_${METRIC_NAME} ${HELP_TEXT}"
     echo "# TYPE nvme_${METRIC_NAME} gauge"
 
-    for drive in $NVME_DRIVES; do
+    for drive in "${NVME_DRIVES[@]}"; do
         local VALUE=$(jq -r ".\"$JSON_KEY\"" <<< "${NVME_JSON[${drive}]}")
         if [[ "$VALUE" != "null" ]]; then
-            echo "nvme_${METRIC_NAME}{device=\"/dev/${drive}\"} $VALUE"
+            echo "nvme_${METRIC_NAME}{device=\"/dev/${drive}\", serial=\"${NVME_SERIAL_NUMBERS[${drive}]}\"} $VALUE"
         fi
     done
 }
 
 function get_metric_data() {
-    NVME_DRIVES=$(lsblk -d -n -o NAME,TYPE | grep "disk" | grep "nvme" | awk '{print $1}')
-    for drive in $NVME_DRIVES
+    NVME_DRIVE_JSON=$(nvme list -o json)
+    NVME_DRIVES=()
+
+    for devicePath in $(jq -r '.Devices[].DevicePath' <<< "$NVME_DRIVE_JSON")
     do
-        NVME_JSON[${drive}]=$(nvme smart-log /dev/${drive} -o json)
+        drive=$(basename "$devicePath")
+        NVME_DRIVES+=($drive)
+        NVME_JSON[${drive}]=$(nvme smart-log "/dev/${drive}" -o json)
+        NVME_SERIAL_NUMBERS[${drive}]=$(jq --arg path "$devicePath" -r '.Devices[] | select(.DevicePath == $path) | .SerialNumber' <<< "$NVME_DRIVE_JSON")
     done
 
     get_metrics \
